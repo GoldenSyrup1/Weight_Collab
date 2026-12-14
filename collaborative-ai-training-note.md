@@ -32,15 +32,29 @@ algorithms, and it's being actively engineered around:
 
 - **DiLoCo** (DeepMind): workers train locally for hundreds of steps, sync
   only a lightweight aggregated update periodically. Removes most of the
-  bandwidth tax of constant synchronization.
+  bandwidth tax of constant synchronization. **Decoupled DiLoCo** (Apr 2026,
+  arXiv:2604.21428) goes further and breaks the synchronous lock-step
+  barrier itself -- partitions compute across independent "learners" that
+  tolerate node failure without stalling the whole run, matching
+  conventional training's benchmarked performance on Gemma 4 while
+  maintaining much higher "goodput" under hardware failure. That's a
+  separate advance from the original bandwidth-compression result, worth
+  not conflating: DiLoCo solves communication volume, Decoupled DiLoCo
+  solves the synchronous-barrier/fault-tolerance problem.
 - **PowerSGD / signSGD**: compress gradients 100-1000x (low-rank
   approximation, or just the sign) with convergence holding up.
 - **LoRA**: train a small low-rank delta instead of full weights -- the
   actual unit of exchange shrinks from "the model" to "a few million numbers."
 - **Petals, Prime Intellect, Pluralis, Flower Labs, Berkeley Compute**: live
-  decentralized-training efforts, not just papers. Pluralis has run
-  distributed training of an 8B-parameter model across thousands of
-  heterogeneous GPUs.
+  decentralized-training efforts, not just papers. Pluralis's **Agora**
+  system ran Pluralis-8B (8.6B params, 500B+ tokens) across heterogeneous,
+  individually-owned, internet-connected GPUs at 63% of a centralized H100
+  baseline's efficiency, converging within a small margin of a centralized
+  reference run (arXiv:2607.13332). Worth noting this is stronger evidence
+  than the "trusted collaborators" framing below needs: Agora is explicitly
+  built for permissionless, adversarial networks ("Protocol Learning"), not
+  just a trusted group -- the communication-efficiency result holds even in
+  the harder case.
 
 Among genuinely *trusted* collaborators (not an open, adversarial network),
 nearly all of the DRAM/bandwidth/energy argument for a monolithic data center
@@ -66,21 +80,40 @@ changed floats" (illegible) and "a benchmark score moved" (legible but
 coarse). Candidate instruments, roughly in order of how buildable they are
 today:
 
-1. **Behavioral diffing** -- run both models against a large structured
+1. **Heuristic parameter-space merging** (TIES-Merging, arXiv:2306.01708;
+   DARE) -- already shipped, cheapest option today. Trims low-magnitude
+   deltas, resolves sign conflicts between contributors, merges only the
+   aligned values. The gap: it's semantically blind. It resolves a sign
+   conflict between "this contributor's update helps task A" and "this
+   contributor's update undermines task B" exactly the same way it resolves
+   pure noise -- there's no notion of what a parameter *means*, only whether
+   its sign agrees with the others. This is the existing baseline the rest
+   of this list is trying to improve on, not a reason to skip straight to
+   interpretability.
+2. **Behavioral diffing** -- run both models against a large structured
    prompt battery, surface *where* outputs diverge, ranked by how much the
    divergence matters. Crude, works today, black-box.
-2. **Influence functions** -- trace a specific output back to which training
+3. **Influence functions** -- trace a specific output back to which training
    examples in the delta caused it. Closer to `git blame` than `git diff`:
    assigns responsibility for a behavior to a contributor, which is what you
    actually need to accept or revert one piece of a merge without discarding
    the whole thing.
-3. **Feature-space diffing** -- using interpretability tools (sparse
+4. **Feature-space diffing** -- using interpretability tools (sparse
    autoencoders, feature circuits) to express "this update strengthened
    concept X, weakened concept Y" instead of a parameter-space diff nobody
-   can read. Immature, expensive, but the honest answer to what a legible
-   weight diff actually looks like.
+   can read. Less immature than it first looks: OpenAI's Dec 2025 SAE
+   latent-attribution work and the Apr 2026 "Feature Superposition
+   Geometry" paper (arXiv:2605.00842) both use plain SAE diffing -- not
+   joint crosscoders -- to localize emergent misalignment to specific
+   features after fine-tuning. Crosscoders proper (a shared dictionary
+   across base and fine-tuned models, Lindsey et al. 2024) are demonstrated
+   on general model-diffing and cross-checkpoint feature tracking, not yet
+   on this specific failure mode -- worth not conflating the two techniques
+   when citing this as evidence. Still expensive and not merge-review
+   tooling, but closer to shippable than "isolated papers" suggests.
 
-None of these are assembled into a merge-review tool chain. Each is a
+None of these are assembled into a merge-review tool chain. The heuristic
+merging methods ship today but ignore semantics; the rest are each a
 research technique sitting in its own paper, not a product a human reviewer
 can actually use the way they use `git diff` today.
 
@@ -96,9 +129,18 @@ shipped yet.
 ## Open questions, not yet resolved
 
 - How much does a feature-space diff actually cost to compute at the scale
-  of a real fine-tune, not a toy model?
+  of a real fine-tune, not a toy model? Partial answer: a crosscoder/SAE
+  dictionary trained once on base+fine-tune activation pairs can encode new
+  merge candidates afterward without retraining, amortizing cost across
+  merges. But that initial dictionary still needs a real activation-
+  collection pass over representative data -- "cheap at inference time"
+  isn't "free up front," and nobody's published the actual cost at
+  real-fine-tune scale.
 - Does influence-function attribution hold up when the "contributors" are
   independent LoRA deltas rather than individual training examples in one
-  run?
+  run? Still open. Activation patching / per-adapter causal tracing can
+  identify which adapter's delta drove a specific output, which is useful
+  but answers a narrower question ("who caused this one behavior") than
+  whether influence-function attribution generalizes to this setting.
 - Is there a minimum trust/familiarity threshold below which even a good
   diff tool can't substitute for just not merging?
